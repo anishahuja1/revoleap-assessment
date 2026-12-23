@@ -1,0 +1,73 @@
+# UNTESTED design. Replace placeholders. To run, move to .github/workflows/.
+name: release
+on:
+  push:
+    branches: [main]
+permissions:
+  id-token: write
+  contents: read
+concurrency: release
+env:
+  AWS_REGION: ap-south-1
+  REPO: placement-api
+  ECR_REPOSITORY_URI: ${{ vars.ECR_REPOSITORY_URI }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test   # PSEUDOCODE: unit + integration tests
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: "${{ vars.CI_ROLE_ARN }}", aws-region: "${{ env.AWS_REGION }}" }
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
+      - id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.REPO }}:${{ github.sha }}
+
+  staging:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: "${{ vars.CI_ROLE_ARN }}", aws-region: "${{ env.AWS_REGION }}" }
+      - run: ./task-1/scripts/deploy.sh staging "${{ needs.build.outputs.digest }}"
+      - run: curl --fail --retry 5 --retry-all-errors "${{ vars.BASE_URL }}/health"
+
+  production:
+    needs: [build, staging]
+    runs-on: ubuntu-latest
+    environment: production   # requires manual approval
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: "${{ vars.CI_ROLE_ARN }}", aws-region: "${{ env.AWS_REGION }}" }
+      - id: known
+        run: |
+          ARN=$(aws ecs describe-services --cluster prod --services placement-api \
+            --query 'services[0].taskDefinition' --output text)
+          echo "arn=$ARN" >> "$GITHUB_OUTPUT"
+      - run: ./task-1/scripts/deploy.sh prod "${{ needs.build.outputs.digest }}"
+      - run: curl --fail --retry 5 --retry-all-errors "${{ vars.BASE_URL }}/health"
+      - name: Roll back to known image
+        if: failure() && steps.known.outputs.arn != ''
+        run: |
+          aws ecs update-service --cluster prod --service placement-api \
+            --task-definition "${{ steps.known.outputs.arn }}"
+          aws ecs wait services-stable --cluster prod --services placement-api
+          curl --fail --retry 5 --retry-all-errors "${{ vars.BASE_URL }}/health"
