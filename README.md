@@ -7,7 +7,7 @@
 | [2: Delivery queue](task-2/) | [Runbook](task-2/runbook.md) | Lower concurrency and stop the retry loop; reverting to 20 workers would not drain the queue |
 
 ## AI use and verification
-AI (Claude) drafted the designs, code, diagrams, written answers and mock dashboard.
+AI drafted the designs, code, diagrams, written answers and mock dashboard.
 
 Checks run during drafting (local PostgreSQL):
 - 30 concurrent identical submissions produced one row.
